@@ -844,6 +844,11 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
 
 /* the window itself must never draw a focus ring (the accent outline belongs on controls only) */
 .window,.window:focus,.window:focus-visible{outline:0!important}
+
+/* device (real storage) bits */
+.f-side-note{padding:4px 12px 6px;font-size:11px;letter-spacing:.02em;color:var(--text-dim,#9a9aa2)}
+.f-side-item.grant{color:#ff9f0a}
+.s-note{grid-column:1/-1;font-size:12.5px;line-height:1.45;color:var(--text-dim,#9a9aa2);padding:0 2px 10px}
 </style>
 </head>
 <body>
@@ -2606,12 +2611,111 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
 
   // js/applications/finder.js
   init_ui();
+
+  // js/device.js
+  var desktopHost = () => typeof window !== "undefined" && window.webosHost || null;
+  var androidHost = () => typeof window !== "undefined" && window.WebOSAndroid || null;
+  var parse = (v, fallback) => {
+    try {
+      return typeof v === "string" ? JSON.parse(v) : v ?? fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  var device = {
+    get kind() {
+      return desktopHost() ? "desktop" : androidHost() ? "android" : null;
+    },
+    get available() {
+      return this.kind !== null;
+    },
+    get label() {
+      return this.kind === "android" ? "This Phone" : this.kind === "desktop" ? "This PC" : null;
+    },
+    async info() {
+      if (desktopHost()) return parse(await desktopHost().info(), {});
+      if (androidHost()) return parse(androidHost().info(), {});
+      return { kind: null };
+    },
+    /** Roots to show in Finder: drives on Windows, storage roots on Android. */
+    async roots() {
+      if (desktopHost()) return parse(await desktopHost().drives(), []);
+      if (androidHost()) return parse(androidHost().roots(), []);
+      return [];
+    },
+    async list(path) {
+      if (desktopHost()) return parse(await desktopHost().list(path), { error: "unavailable" });
+      if (androidHost()) return parse(androidHost().list(path), { error: "unavailable" });
+      return { error: "No device access in this build" };
+    },
+    async readText(path) {
+      if (desktopHost()) return parse(await desktopHost().readText(path), { error: "unavailable" });
+      if (androidHost()) return parse(androidHost().readText(path), { error: "unavailable" });
+      return { error: "No device access in this build" };
+    },
+    async writeText(path, text) {
+      if (desktopHost()) return parse(await desktopHost().writeText(path, text), { error: "unavailable" });
+      if (androidHost()) return parse(androidHost().writeText(path, text), { error: "unavailable" });
+      return { error: "No device access in this build" };
+    },
+    async remove(path) {
+      if (desktopHost()) return parse(await desktopHost().remove(path), { error: "unavailable" });
+      if (androidHost()) return parse(androidHost().remove(path), { error: "unavailable" });
+      return { error: "No device access in this build" };
+    },
+    /** Launch a real installed program (desktop) or app (android). */
+    async launch(id) {
+      if (desktopHost()) return parse(await desktopHost().launch(id), { error: "unavailable" });
+      if (androidHost()) return parse(androidHost().launch(id), { error: "unavailable" });
+      return { error: "No device access in this build" };
+    },
+    /** Android: ask the OS for all-files access. Desktop: no-op. */
+    async requestStorage() {
+      if (androidHost()) return parse(androidHost().requestStorage(), {});
+      return { ok: true };
+    },
+    /** Android: SAF folder picker, returns a tree path the app can list. */
+    async pickFolder() {
+      if (androidHost()) return parse(androidHost().pickFolder(), {});
+      return { cancelled: true };
+    }
+  };
+  var REAL_APPS = [
+    { id: "spotify", name: "Spotify", icon: "volume", hint: "spotify:" },
+    { id: "chrome", name: "Google Chrome", icon: "browser", hint: "chrome" },
+    { id: "edge", name: "Microsoft Edge", icon: "browser", hint: "msedge" },
+    { id: "notepad", name: "Notepad", icon: "editor", hint: "notepad.exe" },
+    { id: "calculator", name: "Windows Calculator", icon: "calculator", hint: "calc.exe" },
+    { id: "paint", name: "Paint", icon: "paint", hint: "mspaint.exe" },
+    { id: "explorer", name: "File Explorer", icon: "finder", hint: "explorer.exe" },
+    { id: "vscode", name: "Visual Studio Code", icon: "editor", hint: "code" },
+    { id: "terminal", name: "Windows Terminal", icon: "terminal", hint: "wt.exe" }
+  ];
+
+  // js/applications/finder.js
   var SIDEBAR = [["Desktop", "desktop"], ["Documents", "doc"], ["Downloads", "download"], ["Applications", "launchpad"], ["Trash", "trash"]];
   var kindOf = (n) => n.type === "folder" ? "Folder" : (extOf(n.name).toUpperCase() || "Document") + " file";
   var iconFor = (n) => fileIcon(n.type === "folder" ? "folder" : isImage(n) ? "image" : ["js", "html", "css", "json"].includes(extOf(n.name)) ? "code" : "file");
   function openFinder(ctx3, win, args = {}) {
     const { fs, launcher } = ctx3;
-    const state = { cwd: args.folder || fs.byPath("/Documents").id, back: [], fwd: [], view: "grid", sel: /* @__PURE__ */ new Set(), query: "", sort: "name", asc: true, special: null };
+    const state = {
+      cwd: args.folder || fs.byPath("/Documents").id,
+      back: [],
+      fwd: [],
+      view: "grid",
+      sel: /* @__PURE__ */ new Set(),
+      query: "",
+      sort: "name",
+      asc: true,
+      special: null,
+      devPath: null,
+      devEntries: [],
+      devRoots: [],
+      devInfo: null,
+      devError: null,
+      devLoading: false,
+      devBack: []
+    };
     win.body.classList.add("finder");
     win.body.innerHTML = `
     <aside class="f-side" aria-label="Sidebar"><div class="f-side-title">Favorites</div></aside>
@@ -2634,6 +2738,19 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     const title = win.body.querySelector(".f-title"), search = win.body.querySelector(".f-search");
     const fileInput = h("input", { type: "file", multiple: true, hidden: true });
     win.body.append(fileInput);
+    if (device.available) {
+      device.info().then((i) => {
+        state.devInfo = i;
+        drawSide();
+      }).catch(() => {
+      });
+      device.roots().then((r) => {
+        state.devRoots = Array.isArray(r) ? r : [];
+        if (state.devPath) refreshDevice();
+        else render();
+      }).catch(() => {
+      });
+    }
     const isApps = () => state.cwd === fs.byPath("/Applications").id;
     const inTrash = () => fs.isInside(state.cwd, fs.trashId);
     function items() {
@@ -2663,6 +2780,116 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
         });
         side.append(b);
       }
+      if (device.available) {
+        side.append(h("div", { class: "f-side-title" }, device.label));
+        if (!state.devRoots.length) side.append(h("div", { class: "f-side-note" }, "Scanning\u2026"));
+        for (const r of state.devRoots) {
+          const b = h(
+            "button",
+            { class: "f-side-item" + (state.devPath && state.devPath.indexOf(r.path) === 0 ? " active" : ""), "data-dev": r.path },
+            h("span", { html: glyph("monitor", 16) }),
+            r.name
+          );
+          b.addEventListener("click", () => enterDevice(r.path));
+          side.append(b);
+        }
+        if (state.devInfo && state.devInfo.hasAccess === false) {
+          const g = h("button", { class: "f-side-item grant" }, h("span", { html: glyph("shield", 16) }), "Grant access");
+          g.addEventListener("click", async () => {
+            await device.requestStorage();
+            ctx3.notify("Storage", "Turn on file access in the settings screen, then reopen Finder.");
+          });
+          side.append(g);
+        }
+      }
+    }
+    const sep = () => state.devPath && state.devPath.indexOf("\\") >= 0 ? "\\" : "/";
+    const TEXTISH = ["txt", "md", "markdown", "json", "js", "mjs", "css", "html", "htm", "xml", "yml", "yaml", "ini", "cfg", "log", "csv", "sh", "bat", "ps1", "py", "java", "c", "cpp", "h", "sql"];
+    const IMAGEISH = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "heic"];
+    function devItems() {
+      const dir = state.asc ? 1 : -1;
+      const key2 = { name: (n) => n.name.toLowerCase(), kind: kindOf, size: (n) => n.size || 0, modified: (n) => n.modified || 0 }[state.sort];
+      const q = state.query.toLowerCase();
+      return state.devEntries.map((e) => ({ id: "dev:" + e.path, name: e.name, type: e.dir ? "folder" : "file", size: e.size, modified: e.modified, dev: e })).filter((n) => !q || n.name.toLowerCase().includes(q)).sort((a, b) => a.type !== b.type ? a.type === "folder" ? -1 : 1 : key2(a) > key2(b) ? dir : key2(a) < key2(b) ? -dir : 0);
+    }
+    async function refreshDevice() {
+      state.devLoading = true;
+      state.devError = null;
+      render();
+      const r = await device.list(state.devPath);
+      state.devLoading = false;
+      if (r && r.error) {
+        state.devError = r.error;
+        state.devEntries = [];
+      } else state.devEntries = r && r.entries || [];
+      render();
+    }
+    async function enterDevice(p, push = true) {
+      if (push && state.devPath && p !== state.devPath) state.devBack.push(state.devPath);
+      state.devPath = p;
+      state.sel.clear();
+      state.query = "";
+      search.value = "";
+      await refreshDevice();
+    }
+    function exitDevice() {
+      state.devPath = null;
+      state.devEntries = [];
+      state.devError = null;
+      state.devBack = [];
+      render();
+    }
+    async function openDev(entry) {
+      if (entry.dir) return enterDevice(entry.path);
+      const ext = extOf(entry.name);
+      if (TEXTISH.includes(ext)) return ctx3.launcher.launch("text-editor", { forceNew: true, args: { devPath: entry.path } });
+      if (IMAGEISH.includes(ext)) return ctx3.notify("Finder", "Images open in your default Windows viewer from the App Store list.");
+      ctx3.notify("Finder", `${entry.name} cannot be opened inside WebOS`);
+    }
+    function devMenu(e, entry) {
+      ContextMenu.show(e.clientX, e.clientY, [
+        { label: entry.dir ? "Open" : "Open in Text Editor", action: () => openDev(entry) },
+        { label: "Copy path", action: () => {
+          navigator.clipboard?.writeText(entry.path);
+          ctx3.notify("Finder", "Path copied");
+        } },
+        { separator: true },
+        { label: "Delete from disk", action: async () => {
+          if (!await dialog.confirm("Delete from disk?", `${entry.name} will be removed from your real disk. This cannot be undone.`, { ok: "Delete", danger: true })) return;
+          const r = await device.remove(entry.path);
+          if (r && r.error) dialog.alert("Delete failed", r.error);
+          else refreshDevice();
+        } }
+      ]);
+    }
+    function renderDevice() {
+      const list = devItems();
+      title.textContent = state.devPath;
+      win.setTitle("Finder \u2014 " + state.devPath);
+      win.body.querySelector("[data-a=back]").disabled = !state.devBack.length;
+      win.body.querySelector("[data-a=fwd]").disabled = !state.fwd.length;
+      win.body.querySelector("[data-a=grid]").classList.toggle("on", state.view === "grid");
+      win.body.querySelector("[data-a=list]").classList.toggle("on", state.view === "list");
+      win.body.querySelector("[data-a=delete]").title = "Delete from disk";
+      content.className = "f-content " + state.view;
+      content.innerHTML = "";
+      if (state.view === "list") {
+        const head = h("div", { class: "f-row f-head" });
+        for (const [k, label] of [["name", "Name"], ["kind", "Kind"], ["size", "Size"], ["modified", "Modified"]]) {
+          head.append(h("button", { class: "f-cell " + k, onclick: () => {
+            state.asc = state.sort === k ? !state.asc : true;
+            state.sort = k;
+            render();
+          } }, label + (state.sort === k ? state.asc ? " \u25B2" : " \u25BC" : "")));
+        }
+        content.append(head);
+      }
+      if (state.devLoading) content.append(h("div", { class: "f-empty" }, "Reading\u2026"));
+      else if (state.devError) content.append(h("div", { class: "f-empty" }, state.devError));
+      else if (!list.length) content.append(h("div", { class: "f-empty" }, state.query ? "No results" : "This folder is empty"));
+      for (const n of list) content.append(itemEl(n));
+      const root2 = state.devRoots.find((r) => state.devPath.indexOf(r.path) === 0);
+      status.textContent = `${list.length} item${list.length === 1 ? "" : "s"} \xB7 ${state.devPath}` + (root2 && root2.size ? ` \xB7 ${fmtBytes(root2.free)} free of ${fmtBytes(root2.size)}` : "");
     }
     function go(id, push = true) {
       if (push && id !== state.cwd) {
@@ -2677,6 +2904,7 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     }
     function render() {
       drawSide();
+      if (state.devPath) return renderDevice();
       const node = fs.get(state.cwd);
       const list = items();
       title.textContent = state.query ? `Search: "${state.query}"` : node.name === "/" ? "WebOS" : node.name;
@@ -2705,6 +2933,34 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
       status.textContent = `${list.length} item${list.length === 1 ? "" : "s"}` + (state.sel.size ? ` \xB7 ${state.sel.size} selected (${fmtBytes(selSize)})` : "") + (state.query ? "" : ` \xB7 ${fs.pathOf(state.cwd)}`);
     }
     function itemEl(n) {
+      if (n.dev) {
+        const e = n.dev, sel2 = state.sel.has(n.id), ext = extOf(n.name);
+        const kind = e.dir ? "folder" : IMAGEISH.includes(ext) ? "image" : TEXTISH.includes(ext) ? "code" : "file";
+        const el2 = h("div", { class: "f-item" + (sel2 ? " selected" : ""), "data-id": n.id, role: "option", "aria-selected": sel2, tabindex: -1 });
+        if (state.view === "grid") el2.innerHTML = `${fileIcon(kind)}<span class="f-name">${esc2(n.name)}</span>`;
+        else el2.innerHTML = `<div class="f-row"><span class="f-cell name">${fileIcon(kind)}<span>${esc2(n.name)}</span></span><span class="f-cell kind">${e.dir ? "Folder" : (ext.toUpperCase() || "File") + " file"}</span><span class="f-cell size">${e.dir ? "--" : fmtBytes(n.size)}</span><span class="f-cell modified">${fmtDate(n.modified)}</span></div>`;
+        el2.addEventListener("click", (ev) => {
+          if (ev.metaKey || ev.ctrlKey) state.sel.has(n.id) ? state.sel.delete(n.id) : state.sel.add(n.id);
+          else {
+            state.sel.clear();
+            state.sel.add(n.id);
+          }
+          content.querySelectorAll(".f-item").forEach((x) => {
+            const s2 = state.sel.has(x.dataset.id);
+            x.classList.toggle("selected", s2);
+            x.setAttribute("aria-selected", s2);
+          });
+        });
+        el2.addEventListener("dblclick", () => openDev(e));
+        el2.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          state.sel.clear();
+          state.sel.add(n.id);
+          devMenu(ev, e);
+        });
+        return el2;
+      }
       const sel = state.sel.has(n.id);
       const icon = n.type === "app" ? appIcon(n.app.icon) : iconFor(n);
       const el = h("div", { class: "f-item" + (sel ? " selected" : ""), "data-id": n.id, role: "option", "aria-selected": sel, tabindex: -1, draggable: n.type !== "app" });
@@ -2806,11 +3062,24 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     }
     const selected = () => [...state.sel].map((id) => fs.get(id)).filter(Boolean);
     async function newFolder() {
+      if (state.devPath) return ctx3.notify("Finder", "Create folders on the device from Windows Explorer");
       if (isApps() || inTrash()) return;
       const name = await dialog.prompt("New Folder", fs.uniqueName(state.cwd, "untitled folder"));
       if (name) guard(() => fs.mkdir(state.cwd, name));
     }
     async function newFile() {
+      if (state.devPath) {
+        const name2 = await dialog.prompt("New Text File", "Untitled.txt");
+        if (!name2) return;
+        const target = state.devPath + (state.devPath.endsWith(sep()) ? "" : sep()) + name2;
+        const r = await device.writeText(target, "");
+        if (r && r.error) dialog.alert("Could not create file", r.error);
+        else {
+          ctx3.notify("Finder", `Created ${name2} on the device`);
+          refreshDevice();
+        }
+        return;
+      }
       if (isApps() || inTrash()) return;
       const name = await dialog.prompt("New Text File", fs.uniqueName(state.cwd, "Untitled.txt"));
       if (name) guard(() => fs.writeFile(state.cwd, name, ""));
@@ -2820,6 +3089,21 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
       if (name && name !== n.name) guard(() => fs.rename(n.id, name));
     }
     async function del() {
+      if (state.devPath) {
+        const ids = [...state.sel].map((id) => id.slice(4));
+        if (!ids.length) return;
+        if (!await dialog.confirm("Delete from disk?", `${ids.length} item(s) will be removed from your real disk.`, { ok: "Delete", danger: true })) return;
+        for (const p of ids) {
+          const r = await device.remove(p);
+          if (r && r.error) {
+            dialog.alert("Delete failed", r.error);
+            break;
+          }
+        }
+        state.sel.clear();
+        refreshDevice();
+        return;
+      }
       const list = selected();
       if (!list.length) return;
       if (inTrash()) {
@@ -2868,6 +3152,12 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     content.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       if (isApps()) return;
+      if (state.devPath) return ContextMenu.show(e.clientX, e.clientY, [
+        { label: "New Text File", action: newFile },
+        { label: "Refresh", action: refreshDevice },
+        { separator: true },
+        { label: "Back to WebOS folders", action: exitDevice }
+      ]);
       state.sel.clear();
       refreshSel();
       if (inTrash()) return ContextMenu.show(e.clientX, e.clientY, [{ label: "Empty Trash", disabled: !fs.children(fs.trashId).length, action: emptyTrash }]);
@@ -2927,9 +3217,14 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     win.body.querySelector(".f-toolbar").addEventListener("click", (e) => {
       const a = e.target.closest("[data-a]")?.dataset.a;
       if (!a) return;
-      if (a === "back" && state.back.length) {
-        state.fwd.push(state.cwd);
-        go(state.back.pop(), false);
+      if (a === "back") {
+        if (state.devPath) {
+          if (state.devBack.length) enterDevice(state.devBack.pop(), false);
+          else exitDevice();
+        } else if (state.back.length) {
+          state.fwd.push(state.cwd);
+          go(state.back.pop(), false);
+        }
       }
       if (a === "fwd" && state.fwd.length) {
         state.back.push(state.cwd);
@@ -2969,7 +3264,8 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     render();
     content.focus();
     win.reopen = (a) => {
-      if (a?.folder) go(a.folder);
+      if (a?.devPath) enterDevice(a.devPath);
+      else if (a?.folder) go(a.folder);
     };
   }
 
@@ -3154,7 +3450,7 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
   init_ui();
   async function openTextEditor(ctx3, win, args = {}) {
     const { fs } = ctx3;
-    let fileId = null, folder = fs.byPath("/Documents").id, name = "Untitled.txt", dirty = false, wrap = true, size = 14;
+    let fileId = null, devPath = null, folder = fs.byPath("/Documents").id, name = "Untitled.txt", dirty = false, wrap = true, size = 14;
     win.body.classList.add("editor");
     win.body.innerHTML = `
     <div class="te-bar">
@@ -3170,24 +3466,30 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     const area = win.body.querySelector(".te-area"), gutter = win.body.querySelector(".te-gutter"), pos = win.body.querySelector(".pos"), cnt = win.body.querySelector(".cnt");
     const importInput = h("input", { type: "file", hidden: true });
     win.body.append(importInput);
-    const retitle = () => win.setTitle(`${dirty ? "\u2022 " : ""}${name} \u2014 Text Editor`);
+    const retitle = () => win.setTitle(`${dirty ? "\u2022 " : ""}${name}${devPath ? " (on device)" : ""} \u2014 Text Editor`);
     function stats() {
       const v = area.value, before = v.slice(0, area.selectionStart), lines = v.split("\n").length;
       pos.textContent = `Ln ${before.split("\n").length}, Col ${before.length - before.lastIndexOf("\n")}`;
       cnt.textContent = `${v.length} chars \xB7 ${v.trim() ? v.trim().split(/\s+/).length : 0} words`;
       gutter.textContent = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
     }
-    const setText = (t, id, nm, fl) => {
+    const setText = (t, id, nm, fl, dp = null) => {
       area.value = t;
       fileId = id;
       name = nm;
       folder = fl ?? folder;
+      devPath = dp;
       dirty = false;
       retitle();
       stats();
     };
     async function confirmDiscard() {
       return !dirty || dialog.confirm("Discard unsaved changes?", `"${name}" has unsaved changes.`, { ok: "Discard", danger: true });
+    }
+    async function loadDev(path) {
+      const r = await device.readText(path);
+      if (r && r.error) return dialog.alert("Cannot open file", r.error);
+      setText(r.text || "", null, path.split(/[\\/]/).pop(), folder, path);
     }
     async function load(id) {
       const n = fs.get(id);
@@ -3200,6 +3502,23 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     }
     async function save(as) {
       try {
+        if (devPath) {
+          let target = devPath;
+          if (as) {
+            const nm = await dialog.prompt("Save on device as", name);
+            if (!nm) return;
+            const cut = Math.max(devPath.lastIndexOf("/"), devPath.lastIndexOf("\\"));
+            target = (cut >= 0 ? devPath.slice(0, cut + 1) : "") + nm;
+          }
+          const r = await device.writeText(target, area.value);
+          if (r && r.error) return dialog.alert("Save failed", r.error);
+          devPath = target;
+          name = target.split(/[\\/]/).pop();
+          dirty = false;
+          retitle();
+          ctx3.notify("Text Editor", `Saved "${name}" to the device`);
+          return;
+        }
         if (!fileId || as) {
           const r = await dialog.filePicker(fs, { mode: "save", name, startId: folder });
           if (!r) return;
@@ -3217,7 +3536,7 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     }
     async function actions(a) {
       if (a === "new") {
-        if (await confirmDiscard()) setText("", null, "Untitled.txt");
+        if (await confirmDiscard()) setText("", null, "Untitled.txt", void 0, null);
       } else if (a === "open") {
         if (!await confirmDiscard()) return;
         const r = await dialog.filePicker(fs, { mode: "open", startId: folder });
@@ -3291,9 +3610,11 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
       return false;
     };
     win.reopen = (a) => {
-      if (a?.fileId) load(a.fileId);
+      if (a?.devPath) loadDev(a.devPath);
+      else if (a?.fileId) load(a.fileId);
     };
-    if (args.fileId) await load(args.fileId);
+    if (args.devPath) await loadDev(args.devPath);
+    else if (args.fileId) await load(args.fileId);
     else {
       retitle();
       stats();
@@ -3906,7 +4227,8 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
     win.body.classList.add("store");
     win.body.innerHTML = `<aside class="s-side"></aside><section class="s-main"><div class="s-bar"><h2></h2><input type="search" class="f-search" placeholder="Search apps" aria-label="Search apps"></div><div class="s-grid"></div></section>`;
     const side = win.body.querySelector(".s-side"), grid = win.body.querySelector(".s-grid"), head = win.body.querySelector("h2");
-    const cats = ["All", ...new Set(launcher.catalog().map((a) => a.category))];
+    const realSection = device.kind === "desktop" ? "On this PC" : device.kind === "android" ? "On this phone" : null;
+    const cats = ["All", ...new Set(launcher.catalog().map((a) => a.category)), ...realSection ? [realSection] : []];
     function draw() {
       side.innerHTML = "";
       for (const c of cats) {
@@ -3919,6 +4241,7 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
       }
       head.textContent = cat;
       grid.innerHTML = "";
+      if (realSection && cat === realSection) return drawReal();
       const list = launcher.catalog().filter((a) => (cat === "All" || a.category === cat) && (!q || (a.name + a.description).toLowerCase().includes(q.toLowerCase())));
       if (!list.length) grid.append(h("div", { class: "f-empty" }, "No apps found"));
       for (const a of list) {
@@ -3941,6 +4264,26 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
               draw();
             } }, "Remove") : null
           )
+        );
+        grid.append(card);
+      }
+    }
+    function drawReal() {
+      const apps = REAL_APPS.filter((a) => !q || a.name.toLowerCase().includes(q.toLowerCase()));
+      const note = h("div", { class: "s-note" }, device.kind === "desktop" ? "These launch programs installed on this computer. WebOS asks the desktop shell to start them." : "These launch apps installed on this phone.");
+      grid.append(note);
+      if (!apps.length) grid.append(h("div", { class: "f-empty" }, "No programs found"));
+      for (const a of apps) {
+        const card = h(
+          "div",
+          { class: "app-card" },
+          h("div", { class: "ac-icon", html: appIcon(a.icon) }),
+          h("div", { class: "ac-text" }, h("b", {}, a.name), h("span", {}, "Installed on " + (device.kind === "desktop" ? "this PC" : "this phone")), h("em", {}, "Real program")),
+          h("div", { class: "ac-actions" }, h("button", { class: "btn primary", onclick: async () => {
+            const r = await device.launch(a.id);
+            if (r && r.error) dialog.alert("Could not start " + a.name, r.error);
+            else ctx3.notify("App Store", "Opening " + a.name + "\u2026");
+          } }, "Launch"))
         );
         grid.append(card);
       }
