@@ -841,6 +841,9 @@ button.menubar-clock.has-badge::after{content:attr(data-badge);position:absolute
 .window.tiny .wp-grid{grid-template-columns:1fr 1fr}
 .window.tiny .clk-big{font-size:30px}
 .window.tiny .f-toolbar .f-title{font-size:12px}
+
+/* the window itself must never draw a focus ring (the accent outline belongs on controls only) */
+.window,.window:focus,.window:focus-visible{outline:0!important}
 </style>
 </head>
 <body>
